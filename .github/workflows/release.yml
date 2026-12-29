@@ -100,28 +100,6 @@ jobs:
           name: wing-linux
           path: artifacts/wing-${{ env.WING_VERSION }}-linux-x64.run
 
-  macos:
-    name: macOS installer
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build macOS pkg
-        run: |
-          bash scripts/package-macos.sh
-          mkdir -p artifacts
-          cp "dist/wing-${WING_VERSION}-macos-x64.pkg" artifacts/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wing-macos
-          path: artifacts/wing-${{ env.WING_VERSION }}-macos-x64.pkg
-
   android:
     name: Android APK
     runs-on: ubuntu-latest
@@ -155,58 +133,17 @@ jobs:
           name: wing-android
           path: artifacts/wing-${{ env.WING_VERSION }}-android-universal.apk
 
-  ios:
-    name: iOS unsigned IPA
-    runs-on: macos-15
-    # The native iOS client is still in progress; a failed IPA build must not block
-    # the desktop and Android release assets.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Install iOS build tools
-        run: |
-          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260908204917-8b95e45f8d3e
-          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260908204917-8b95e45f8d3e
-          gem install xcodeproj --no-document
-
-      - name: Build unsigned iOS IPA
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          bash scripts/package-ios.sh
-          cp "dist/wing-${WING_VERSION}-ios-unsigned.ipa" "$GITHUB_WORKSPACE/artifacts/"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wing-ios
-          path: artifacts/wing-${{ env.WING_VERSION }}-ios-unsigned.ipa
-
   release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs:
       - windows
       - linux
-      - macos
       - android
-      - ios
-    # Publish when every required platform succeeded; the iOS IPA is attached only if it built.
     if: >-
       ${{ !cancelled() &&
       needs.windows.result == 'success' &&
       needs.linux.result == 'success' &&
-      needs.macos.result == 'success' &&
       needs.android.result == 'success' }}
     steps:
       - uses: actions/download-artifact@v4
@@ -231,16 +168,13 @@ jobs:
             - Windows (installer): wing-${{ env.WING_VERSION }}-windows-x64-setup.exe
             - Windows (zip archive, recommended for Edge/browser downloads): wing-${{ env.WING_VERSION }}-windows-x64-setup.zip
             - Linux: wing-${{ env.WING_VERSION }}-linux-x64.run
-            - macOS: wing-${{ env.WING_VERSION }}-macos-x64.pkg
             - Android: wing-${{ env.WING_VERSION }}-android-universal.apk
             - Checksums: SHA256SUMS.txt
-            ${{ hashFiles('artifacts/*.ipa') != '' && format('- iOS: wing-{0}-ios-unsigned.ipa', env.WING_VERSION) || '- iOS: not included in this release (native iOS build in progress)' }}
 
             Notes:
-            - Rust Tauri v2 desktop refactor & slimming: replaces the Windows Flutter Desktop runtime with a ~3 MB native Rust host (`wing.exe` with native tray, single-instance guard, Windows Job Object core guardian, and system WebView2) paired with a slimmed headless Go protocol core (`wing-core.exe`, stripped & without unused Windows gVisor/embedded UI, lazy-loaded `libcronet.dll`), cutting total Windows desktop footprint by ~65% while keeping all 10+ protocols and Android/iOS builds intact.
+            - Rust Tauri v2 desktop refactor & slimming: replaces the Windows Flutter Desktop runtime with a ~3 MB native Rust host (`wing.exe` with native tray, single-instance guard, Windows Job Object core guardian, and system WebView2) paired with a slimmed headless Go protocol core (`wing-core.exe`, stripped & without unused Windows gVisor/embedded UI, lazy-loaded `libcronet.dll`), cutting total Windows desktop footprint by ~65% while keeping all 10+ protocols and Android builds intact.
             - Millisecond hot-swap node switching: keeps Wintun TUN adapter alive across node switches via native Win32 IP Helper API `/32` bypass route hot-swapping (eliminating 2–5s adapter rebuilds and GC pauses), adds an 8-slot LRU warm outbound pool with automatic top-3 post-test prewarming, in-memory subscription parse cache, stale-while-revalidate DNS cache, and `/api/events` SSE live updates.
             - Liquid Glass minimal UI: new React 19 + Tailwind CSS v4 + `bilalgursen/liquid-glass` WebGL2 workbench with zero redundant explanatory copy, mode-reactive Aurora Mesh + Film Noise backdrop, Mouse Spotlight borders, and Mechanical Number Tickers.
             - Includes all previous Android VPN stability, TUN domestic DNS direct routing, and Clash Party-style URLTest improvements.
-            ${{ hashFiles('artifacts/*.ipa') != '' && '- The iOS IPA is unsigned and must be signed with an Apple Developer certificate before device distribution.' || '' }}
           files: artifacts/*
           overwrite_files: true
