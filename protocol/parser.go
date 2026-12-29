@@ -13,8 +13,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"wing/pkg/secure"
+	"wing/pkg/storage"
 
 	"gopkg.in/yaml.v3"
 )
@@ -102,12 +104,84 @@ func PreprocessYAML(data string) string {
 	return s
 }
 
+type parsedNodesCacheEntry struct {
+	seq     uint64
+	modTime int64
+	size    int64
+	hasFile bool
+	nodes   []Node
+}
+
+var (
+	parsedNodesCacheMu sync.RWMutex
+	parsedNodesCache   = make(map[string]parsedNodesCacheEntry)
+)
+
+func InvalidateParsedNodesCache(path string) {
+	parsedNodesCacheMu.Lock()
+	delete(parsedNodesCache, path)
+	parsedNodesCacheMu.Unlock()
+}
+
+func ClearParsedNodesCache() {
+	parsedNodesCacheMu.Lock()
+	clear(parsedNodesCache)
+	parsedNodesCacheMu.Unlock()
+}
+
+func cloneParsedNodes(nodes []Node) []Node {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]Node, len(nodes))
+	copy(out, nodes)
+	return out
+}
+
 func ParseNodes(path string) ([]Node, error) {
+	seq := storage.MutationSeq()
+	var modTime, size int64
+	hasFile := false
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		hasFile = true
+		modTime = info.ModTime().UnixNano()
+		size = info.Size()
+	}
+
+	parsedNodesCacheMu.RLock()
+	if entry, ok := parsedNodesCache[path]; ok &&
+		entry.seq == seq &&
+		entry.hasFile == hasFile &&
+		(!hasFile || (entry.modTime == modTime && entry.size == size)) {
+		cached := cloneParsedNodes(entry.nodes)
+		parsedNodesCacheMu.RUnlock()
+		return cached, nil
+	}
+	parsedNodesCacheMu.RUnlock()
+
 	data, err := secure.SecureReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return ParseNodesData(data)
+	nodes, err := ParseNodesData(data)
+	if err != nil {
+		return nil, err
+	}
+
+	parsedNodesCacheMu.Lock()
+	if len(parsedNodesCache) >= 64 {
+		clear(parsedNodesCache)
+	}
+	parsedNodesCache[path] = parsedNodesCacheEntry{
+		seq:     storage.MutationSeq(),
+		modTime: modTime,
+		size:    size,
+		hasFile: hasFile,
+		nodes:   cloneParsedNodes(nodes),
+	}
+	parsedNodesCacheMu.Unlock()
+
+	return nodes, nil
 }
 
 func ParseNodesData(data []byte) ([]Node, error) {

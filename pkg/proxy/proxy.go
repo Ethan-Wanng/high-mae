@@ -37,7 +37,56 @@ var (
 	networkTransitionMu   sync.Mutex
 	localHTTPServerMu     sync.Mutex
 	localHTTPServer       *http.Server
+	naiveCronetOnce       sync.Once
+	lastActiveSaveMu      sync.Mutex
+	lastActivePendingName string
+	lastActiveSaveRunning bool
+
+	// OnNodeSwitched notifies listeners (e.g. SSE event stream / tray sync)
+	// immediately after a node switch completes.
+	OnNodeSwitched func(node protocol.Node, res SwitchResult)
 )
+
+type SwitchResult struct {
+	ElapsedMs  int64  `json:"elapsedMs"`
+	WarmHit    bool   `json:"warmHit"`
+	ResolvedIP string `json:"resolvedIp,omitempty"`
+}
+
+func ensureNaiveCronetReady() {
+	naiveCronetOnce.Do(func() {
+		utils.EnsureCronetDll()
+	})
+}
+
+func scheduleSaveLastActiveNodeName(name string) {
+	if name == "" {
+		return
+	}
+	lastActiveSaveMu.Lock()
+	lastActivePendingName = name
+	if lastActiveSaveRunning {
+		lastActiveSaveMu.Unlock()
+		return
+	}
+	lastActiveSaveRunning = true
+	lastActiveSaveMu.Unlock()
+
+	utils.SafeGo("persist last active node", func() {
+		for {
+			lastActiveSaveMu.Lock()
+			target := lastActivePendingName
+			lastActivePendingName = ""
+			if target == "" {
+				lastActiveSaveRunning = false
+				lastActiveSaveMu.Unlock()
+				return
+			}
+			lastActiveSaveMu.Unlock()
+			_ = storage.Write("last_active_node_name", []byte(target))
+		}
+	})
+}
 
 func getRegistryContext() context.Context {
 	globalRegistryOnce.Do(func() {
@@ -62,61 +111,138 @@ func tryRunNetworkTransition(fn func()) bool {
 }
 
 func SwitchNode(node protocol.Node) error {
+	_, err := SwitchNodeFast(node)
+	return err
+}
+
+func SwitchNodeFast(node protocol.Node) (SwitchResult, error) {
 	networkTransitionMu.Lock()
 	defer networkTransitionMu.Unlock()
 
-	return switchNodeLocked(node)
+	return switchNodeLockedWithTunRestartResult(node, true)
 }
 
 func switchNodeLocked(node protocol.Node) error {
-	return switchNodeLockedWithTunRestart(node, true)
+	_, err := switchNodeLockedWithTunRestartResult(node, true)
+	return err
 }
 
 func switchNodeLockedWithoutTunRestart(node protocol.Node) error {
-	return switchNodeLockedWithTunRestart(node, false)
+	_, err := switchNodeLockedWithTunRestartResult(node, false)
+	return err
 }
 
 func switchNodeLockedWithTunRestart(node protocol.Node, restartTun bool) error {
-	newIP := ResolveNodeServer(node)
-	cleanupBypass := prepareNodeBypassRouteForSwitch(newIP)
-	newClient, err := CreateNodeClientWithResolvedIP(node, newIP)
-	if err != nil {
-		cleanupBypass()
-		log.Printf("节点 %s 初始化失败，保留当前可用节点: %v", node.Name, err)
-		return err
+	_, err := switchNodeLockedWithTunRestartResult(node, restartTun)
+	return err
+}
+
+func switchNodeLockedWithTunRestartResult(node protocol.Node, updateTun bool) (SwitchResult, error) {
+	started := time.Now()
+	prevNode, _, prevIP := common.GetActiveNodeSnapshot()
+	targetKey := nodeWarmKey(node)
+
+	// Fast path 0: switching to the exact already-active node is an instant no-op.
+	if existing := common.GetActiveClient(); existing != nil && nodeWarmKey(prevNode) == targetKey {
+		res := SwitchResult{
+			ElapsedMs:  time.Since(started).Milliseconds(),
+			WarmHit:    true,
+			ResolvedIP: prevIP,
+		}
+		if node.Name != "" && node.Name != prevNode.Name {
+			common.SetActiveNode(node)
+			scheduleSaveLastActiveNodeName(node.Name)
+		}
+		if OnNodeSwitched != nil {
+			OnNodeSwitched(node, res)
+		}
+		return res, nil
+	}
+
+	var (
+		newIP         string
+		newClient     common.GenericClient
+		warmHit       bool
+		cleanupBypass = func() {}
+	)
+
+	// Fast path 1: checkout pre-warmed or recently used outbound from LRU pool (< 0.1ms).
+	if entry, ok := checkoutWarmClient(node); ok {
+		newIP = entry.resolvedIP
+		newClient = entry.client
+		warmHit = true
+		cleanupBypass = prepareNodeBypassRouteForSwitch(newIP)
+	} else {
+		newIP = ResolveNodeServerFast(node)
+		cleanupBypass = prepareNodeBypassRouteForSwitch(newIP)
+		var err error
+		newClient, err = CreateNodeClientWithResolvedIP(node, newIP)
+		if err != nil {
+			cleanupBypass()
+			log.Printf("节点 %s 初始化失败，保留当前可用节点: %v", node.Name, err)
+			return SwitchResult{}, err
+		}
 	}
 
 	oldClient := common.SetActiveClient(node, newIP, newClient)
 
+	if updateTun {
+		if err := hotSwapTunNodeRoute(newIP); err != nil {
+			log.Printf("热更新 TUN 路由失败，尝试回退重启 TUN: %v", err)
+			restartTunAfterNodeSwitch()
+		}
+	}
+
 	if node.Name != "" {
-		_ = storage.Write("last_active_node_name", []byte(node.Name))
+		scheduleSaveLastActiveNodeName(node.Name)
 	}
 	if common.MCurrentNode != nil {
 		common.MCurrentNode.SetTitle(fmt.Sprintf("📍 当前节点: [%s] %s", strings.ToUpper(node.Type), node.Name))
 	}
 
-	ClearNodeClientsCache()
+	// Keep legacy global pointers cleaned asynchronously if ever populated.
 	if currentBox != nil {
-		if err := closeSingBoxInstance("active proxy box", currentBox); err != nil {
-			log.Printf("关闭当前代理引擎失败: %v", err)
-		}
+		boxToClose := currentBox
 		currentBox = nil
+		utils.SafeGo("close legacy active box", func() {
+			if err := closeSingBoxInstance("active proxy box", boxToClose); err != nil {
+				log.Printf("关闭当前代理引擎失败: %v", err)
+			}
+		})
 	}
 	if cancelAnyTLS != nil {
 		cancelAnyTLS()
 		cancelAnyTLS = nil
 	}
 	if currentMieru != nil {
-		if err := closeMieruRuntime("current mieru client", currentMieru); err != nil {
-			log.Printf("关闭 Mieru 客户端失败: %v", err)
-		}
+		mieruToClose := currentMieru
 		currentMieru = nil
+		utils.SafeGo("close legacy mieru", func() {
+			if err := closeMieruRuntime("current mieru client", mieruToClose); err != nil {
+				log.Printf("关闭 Mieru 客户端失败: %v", err)
+			}
+		})
 	}
-	_ = closeGenericClient("old active client", oldClient)
-	if restartTun {
-		restartTunAfterNodeSwitch()
+
+	// Park previous active client into the warm LRU pool instead of synchronously closing it,
+	// so switching back between nodes is instantaneous (< 1ms).
+	if oldClient != nil && oldClient != newClient {
+		if prevNode.Type != "" && prevNode.Server != "" && nodeWarmKey(prevNode) != targetKey {
+			parkWarmClient(prevNode, prevIP, oldClient)
+		} else {
+			asyncCloseClient("old active client", oldClient)
+		}
 	}
-	return nil
+
+	res := SwitchResult{
+		ElapsedMs:  time.Since(started).Milliseconds(),
+		WarmHit:    warmHit,
+		ResolvedIP: newIP,
+	}
+	if OnNodeSwitched != nil {
+		OnNodeSwitched(node, res)
+	}
+	return res, nil
 }
 
 func restartTunAfterNodeSwitch() {
@@ -717,6 +843,10 @@ func CreateNodeClientWithResolvedIP(node protocol.Node, newIP string) (common.Ge
 			LocalIP:        realIP,
 		}
 		return adapter, nil
+	}
+
+	if node.Type == "naive" {
+		ensureNaiveCronetReady()
 	}
 
 	opts, err := buildSingBoxOptions(node, newIP)

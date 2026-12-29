@@ -196,9 +196,7 @@ func newTempNodeDialer(node protocol.Node) (DialContextFunc, func(), error) {
 	if state.TunModeOn && newIP != "" && newIP != state.GlobalNodeIP {
 		realGateway := utils.GetDefaultGateway()
 		if realGateway != "" {
-			// 先尝试删除可能残留的旧路由，避免冲突
-			utils.RunHiddenCommand("route", "delete", newIP, "mask", "255.255.255.255")
-			utils.RunHiddenCommand("route", "add", newIP, "mask", "255.255.255.255", realGateway, "metric", "1")
+			_ = utils.AddHostRoute(newIP, realGateway)
 			routeAdded = true
 		}
 	}
@@ -312,6 +310,9 @@ func newTempNodeDialer(node protocol.Node) (DialContextFunc, func(), error) {
 	} else {
 		// D. Sing-box 其他多协议节点
 		// 通用 sing-box 临时 client 暂不支持按本地 IP 绑定；AnyTLS/SOCKS5-TLS/FastTCPPing 使用 net.Dialer.LocalAddr。
+		if node.Type == "naive" {
+			ensureNaiveCronetReady()
+		}
 		opts, err := buildSingBoxOptions(node, newIP)
 		if err != nil {
 			return nil, nil, err
@@ -345,7 +346,7 @@ func newTempNodeDialer(node protocol.Node) (DialContextFunc, func(), error) {
 
 	finalCleanup := func() {
 		if routeAdded {
-			utils.RunHiddenCommand("route", "delete", newIP, "mask", "255.255.255.255")
+			_ = utils.DeleteHostRoute(newIP)
 		}
 		if cleanup != nil {
 			cleanup()

@@ -181,6 +181,7 @@ func handleAndroidNetworkChanged() {
 		ResetDNSState()
 		ResetNodeDoHState()
 		ResetNodeIPChoices()
+		ClearWarmPool()
 
 		activeNode, activeName, _ := common.GetActiveNodeSnapshot()
 		if activeName == "" && activeNode.Server == "" {
@@ -539,4 +540,8 @@ func StopTun() {
 
 func prepareNodeBypassRouteForSwitch(nodeIP string) func() {
 	return func() {}
+}
+
+func hotSwapTunNodeRoute(nodeIP string) error {
+	return nil
 }

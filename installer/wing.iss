@@ -1,9 +1,9 @@
 #define MyAppName "wing"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.7.3"
+#define MyAppVersion "1.0.8"
 #endif
 #ifndef MyAppFileVersion
-#define MyAppFileVersion "1.0.7.3"
+#define MyAppFileVersion "1.0.8.0"
 #endif
 #define MyAppPublisher "Ethan-Wanng"
 #define MyAppURL "https://github.com/Ethan-Wanng/high-mae"
@@ -50,9 +50,9 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "{#SourceRoot}\wing.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\wing-core.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\icon.ico"; DestDir: "{app}"; DestName: "icon.ico"; Flags: ignoreversion
-Source: "{#SourceRoot}\libcronet.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceRoot}\flutter_ui\*"; DestDir: "{app}\flutter_ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceRoot}\libcronet.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\wing"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\icon.ico"; AppUserModelID: "EthanWanng.wing"
@@ -69,6 +69,9 @@ var
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'),
     '/F /IM wing_ui.exe /T',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/F /IM wing-core.exe /T',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'),
     '/F /IM wing.exe /T',

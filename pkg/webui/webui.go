@@ -52,10 +52,29 @@ var (
 	tunPending        atomic.Bool
 	tunPendingState   atomic.Bool
 	nodeSwitching     atomic.Bool
+	switchSeq         atomic.Uint64
 	aggregateGroupSeq atomic.Uint64
 	startupStateMu    sync.Mutex
 	startupStateDone  bool
+	listenAddrMu      sync.Mutex
+	customListenAddr  string
 )
+
+// SetListenAddr overrides the default 127.0.0.1:10809 listen address before StartWebUI.
+func SetListenAddr(addr string) {
+	listenAddrMu.Lock()
+	customListenAddr = strings.TrimSpace(addr)
+	listenAddrMu.Unlock()
+}
+
+func currentListenAddr() string {
+	listenAddrMu.Lock()
+	defer listenAddrMu.Unlock()
+	if customListenAddr != "" {
+		return customListenAddr
+	}
+	return "127.0.0.1:10809"
+}
 
 type AggregateGroup struct {
 	Name     string `json:"name"`
@@ -128,6 +147,7 @@ func buildWebUIMux() *http.ServeMux {
 
 	mux.HandleFunc("/", serveHTML)
 	mux.HandleFunc("/healthz", serveHealth)
+	mux.HandleFunc("/api/events", eventsHandler)
 	mux.HandleFunc("/style.css", serveCSS)
 	mux.HandleFunc("/script.js", serveJS)
 	mux.HandleFunc("/logo-mark.png", serveLogoMark)
@@ -139,6 +159,7 @@ func buildWebUIMux() *http.ServeMux {
 	mux.HandleFunc("/logo-mark-proxy-tun.png", func(w http.ResponseWriter, r *http.Request) { servePNGBytes(w, r, logoMarkProxyTunPNG) })
 	api("/api/nodes", getNodes)
 	api("/api/switch", switchNodeHandler)
+	api("/api/prewarm", prewarmNodesHandler)
 	api("/api/direct", directNodeHandler)
 	api("/api/node_link", nodeLinkHandler)
 	api("/api/qrcode", qrCodeHandler)
@@ -183,6 +204,7 @@ func buildWebUIMux() *http.ServeMux {
 	api("/api/system_config", systemConfigHandler)
 	api("/api/restart", restartHandler)
 	api("/api/restart_admin", restartAdminHandler)
+	api("/api/shutdown", shutdownHandler)
 	api("/api/app_update", appUpdateHandler)
 	api("/api/app_update/open", appUpdateOpenHandler)
 	api("/api/app_update/install", appUpdateInstallHandler)
@@ -241,6 +263,9 @@ const (
 var apiRequestToken = generateAPIRequestToken()
 
 func generateAPIRequestToken() string {
+	if configured := strings.TrimSpace(os.Getenv("WING_CORE_TOKEN")); len(configured) >= 16 {
+		return configured
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		panic("generate WebUI API token: " + err.Error())
@@ -255,9 +280,37 @@ func decodeLimitedJSON(w http.ResponseWriter, r *http.Request, dst any, limit in
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(dst)
 }
 
+func applyTrustedLocalCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	if !isTrustedWebUIOrigin(origin) {
+		return false
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Wing-Request, X-Wing-Token, X-Wing-Mobile-Token")
+	w.Header().Set("Access-Control-Max-Age", "600")
+	return true
+}
+
 func localAPIHandler(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setWebUISecurityHeaders(w)
+		if !applyTrustedLocalCORS(w, r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodOptions {
+			if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !isTrustedLocalAPIRequest(r) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
@@ -316,7 +369,7 @@ func isTrustedWebUIOrigin(raw string) bool {
 func isTrustedWebUIHost(host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
 	switch host {
-	case "127.0.0.1", "localhost", "::1", "10.0.2.2", "10.0.3.2":
+	case "127.0.0.1", "localhost", "tauri.localhost", "::1", "10.0.2.2", "10.0.3.2":
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -356,7 +409,7 @@ func StartWebUI() {
 		return
 	}
 	uiServer = &http.Server{
-		Addr:              "127.0.0.1:10809",
+		Addr:              currentListenAddr(),
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -496,9 +549,7 @@ var (
 	globalNodesMu    sync.Mutex
 )
 
-func getNodes(w http.ResponseWriter, r *http.Request) {
-	EnsureStartupState()
-
+func refreshGlobalNodesCache() []GlobalNodeInfo {
 	var newCache []GlobalNodeInfo
 	globalIdx := 0
 	_, activeName := common.ActiveNodeSnapshot()
@@ -596,6 +647,12 @@ func getNodes(w http.ResponseWriter, r *http.Request) {
 	globalNodesMu.Lock()
 	globalNodesCache = newCache
 	globalNodesMu.Unlock()
+	return newCache
+}
+
+func getNodes(w http.ResponseWriter, r *http.Request) {
+	EnsureStartupState()
+	newCache := refreshGlobalNodesCache()
 	if fileName := strings.TrimSpace(r.URL.Query().Get("file")); fileName != "" {
 		filtered := make([]GlobalNodeInfo, 0)
 		for _, node := range newCache {
@@ -1378,49 +1435,105 @@ func switchNodeHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !nodeSwitching.CompareAndSwap(false, true) {
-		json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "msg": "节点正在切换中，请稍候。"})
-		return
-	}
-	if r.URL.Query().Get("wait") == "1" {
-		defer nodeSwitching.Store(false)
-		if err := switchGlobalNode(node); err != nil {
-			json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "msg": "节点切换失败: " + err.Error()})
+
+	seq := switchSeq.Add(1)
+	nodeSwitching.Store(true)
+	defer func() {
+		if switchSeq.Load() == seq {
+			nodeSwitching.Store(false)
+		}
+	}()
+
+	res, targetNode, err := switchGlobalNodeFast(node, seq)
+	if err != nil {
+		if errors.Is(err, errSwitchSuperseded) {
+			json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "superseded": true})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "pending": false, "msg": "节点已切换"})
+		json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "msg": "节点切换失败: " + err.Error()})
 		return
 	}
 
-	utils.SafeGo("webui switch node", func() {
-		defer nodeSwitching.Store(false)
-		if err := switchGlobalNode(node); err != nil {
-			fmt.Printf("节点切换失败: %v\n", err)
-		}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":                 true,
+		"pending":            false,
+		"elapsedMs":          res.ElapsedMs,
+		"warmHit":            res.WarmHit,
+		"activeNodeName":     targetNode.Name,
+		"activeNodeType":     targetNode.Type,
+		"activeNodeGroup":    targetNode.Group,
+		"activeNodeFileName": node.FileName,
+		"msg":                "节点已切换",
 	})
-
-	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "pending": true, "msg": "正在切换节点..."})
 }
 
-func switchGlobalNode(node GlobalNodeInfo) error {
+var errSwitchSuperseded = errors.New("switch superseded by newer request")
+
+func switchGlobalNodeFast(node GlobalNodeInfo, seq uint64) (proxy.SwitchResult, protocol.Node, error) {
+	if seq != 0 && switchSeq.Load() != seq {
+		return proxy.SwitchResult{}, protocol.Node{}, errSwitchSuperseded
+	}
 	nodes, err := protocol.ParseNodes(node.FileName)
 	if err != nil {
-		return fmt.Errorf("读取节点组失败: %w", err)
+		return proxy.SwitchResult{}, protocol.Node{}, fmt.Errorf("读取节点组失败: %w", err)
 	}
 	if node.SubIndex < 0 || node.SubIndex >= len(nodes) {
-		return fmt.Errorf("节点索引已失效")
+		return proxy.SwitchResult{}, protocol.Node{}, fmt.Errorf("节点索引已失效")
 	}
+	if seq != 0 && switchSeq.Load() != seq {
+		return proxy.SwitchResult{}, protocol.Node{}, errSwitchSuperseded
+	}
+	targetNode := nodes[node.SubIndex]
 	if sub.CurrentConfigFile != node.FileName {
 		sub.SetActiveConfigFile(node.FileName)
 	}
 	common.SetAllNodes(nodes)
-	sub.RefreshNodeMenu(nil)
-	targetNode := nodes[node.SubIndex]
-	if err := proxy.SwitchNode(targetNode); err != nil {
-		return err
+
+	res, err := proxy.SwitchNodeFast(targetNode)
+	if err != nil {
+		return proxy.SwitchResult{}, protocol.Node{}, err
 	}
-	sub.RefreshNodeMenu(nil)
-	return nil
+	if common.MNodeMenu != nil {
+		utils.SafeGo("refresh tray node menu", func() { sub.RefreshNodeMenu(nil) })
+	}
+	return res, targetNode, nil
+}
+
+func switchGlobalNode(node GlobalNodeInfo) error {
+	_, _, err := switchGlobalNodeFast(node, 0)
+	return err
+}
+
+func prewarmNodesHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	fileName := strings.TrimSpace(r.URL.Query().Get("file"))
+	var candidates []protocol.Node
+	if fileName != "" && isKnownNodeFile(fileName) {
+		if nodes, err := protocol.ParseNodes(fileName); err == nil {
+			candidates = nodes
+		}
+	} else {
+		candidates = common.GetAllNodes()
+	}
+	proxy.PrewarmNodes(candidates, 3)
+	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "warmPoolSize": proxy.WarmPoolCount()})
+}
+
+func shutdownHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true})
+	utils.SafeGo("graceful shutdown", func() {
+		time.Sleep(40 * time.Millisecond)
+		quitApplication()
+	})
 }
 
 func directNodeHandler(w http.ResponseWriter, r *http.Request) {
@@ -1434,6 +1547,7 @@ func directNodeHandler(w http.ResponseWriter, r *http.Request) {
 		common.MCurrentNode.SetTitle("当前节点: 直连")
 	}
 	sub.RefreshNodeMenu(nil)
+	BroadcastStatus()
 	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "msg": "已不选择节点，当前为直连"})
 }
 
@@ -1597,7 +1711,7 @@ func getGlobalNodeFromRequest(w http.ResponseWriter, r *http.Request) (GlobalNod
 }
 
 func isKnownNodeFile(fileName string) bool {
-	if fileName == CustomNodesFile {
+	if fileName == CustomNodesFile || fileName == sub.CurrentConfigFile {
 		return true
 	}
 	if _, ok := subscriptionByFile(fileName); ok {
@@ -1850,10 +1964,7 @@ func testAllHandler(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	globalNodesMu.Lock()
-	nodesToTest := make([]GlobalNodeInfo, len(globalNodesCache))
-	copy(nodesToTest, globalNodesCache)
-	globalNodesMu.Unlock()
+	nodesToTest := refreshGlobalNodesCache()
 
 	// Pre-parse each unique subscription/aggregate group file exactly once
 	parsedFiles := make(map[string][]protocol.Node)
@@ -1898,43 +2009,49 @@ func testAllHandler(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	if runtime.GOOS == "android" {
 		debug.FreeOSMemory()
+	} else {
+		type scoredNode struct {
+			node    protocol.Node
+			latency int64
+		}
+		var best []scoredNode
+		for _, gNode := range nodesToTest {
+			latVal, ok := latencyCache.Load(gNode.Index)
+			if !ok {
+				continue
+			}
+			lat, ok := latVal.(int64)
+			if !ok || lat <= 0 {
+				continue
+			}
+			nodes := parsedFiles[gNode.FileName]
+			if gNode.SubIndex >= 0 && gNode.SubIndex < len(nodes) {
+				best = append(best, scoredNode{node: nodes[gNode.SubIndex], latency: lat})
+			}
+		}
+		for i := 0; i < len(best) && i < 3; i++ {
+			minIdx := i
+			for j := i + 1; j < len(best); j++ {
+				if best[j].latency < best[minIdx].latency {
+					minIdx = j
+				}
+			}
+			best[i], best[minIdx] = best[minIdx], best[i]
+		}
+		topNodes := make([]protocol.Node, 0, 3)
+		for i := 0; i < len(best) && i < 3; i++ {
+			topNodes = append(topNodes, best[i].node)
+		}
+		proxy.PrewarmNodes(topNodes, 3)
 	}
+	BroadcastNodesChanged()
 	w.WriteHeader(http.StatusOK)
 }
 
 func getStatusHandler(w http.ResponseWriter, r *http.Request) {
 	EnsureStartupState()
 
-	runtimeState := common.SnapshotRuntimeState()
-	proxyState := runtimeState.SystemProxyOn
-	proxyIsPending := proxyPending.Load()
-	if proxyIsPending {
-		proxyState = proxyPendingState.Load()
-	}
-	tunState := runtimeState.TunModeOn
-	tunIsPending := tunPending.Load()
-	if tunIsPending {
-		tunState = tunPendingState.Load()
-	}
-	activeNode := runtimeState.ActiveNode
-	activeNodeName := runtimeState.ActiveNodeName
-	speedIn, speedOut := stats.GetCurrentSpeeds()
-	status := map[string]interface{}{
-		"proxy":              proxyState,
-		"proxyPending":       proxyIsPending,
-		"mode":               runtimeState.ProxyMode,
-		"tun":                tunState,
-		"tunnel":             tunState,
-		"tunPending":         tunIsPending,
-		"webrtc":             common.IsWebRTCPolicyOn,
-		"speedIn":            speedIn,
-		"speedOut":           speedOut,
-		"activeNodeName":     activeNodeName,
-		"activeNodeType":     activeNode.Type,
-		"activeNodeGroup":    activeNode.Group,
-		"activeNodeFileName": sub.CurrentConfigFile,
-		"activeNodeSource":   activeNode.SourceFile,
-	}
+	status := currentStatusPayload()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
 }
@@ -2424,13 +2541,16 @@ func actionHandler(w http.ResponseWriter, r *http.Request) {
 			if err := proxy.SetSystemProxyEnabled(target); err != nil {
 				fmt.Printf("系统代理切换失败: %v\n", err)
 			}
+			BroadcastStatus()
 		})
+		BroadcastStatus()
 		json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "pending": true, "proxy": target})
 		return
 	case "mode":
 		_, _, proxyMode := common.GetNetworkState()
 		targetGlobal := requestedBool(r, proxyMode != "Global")
 		proxy.SetProxyModeGlobal(targetGlobal)
+		BroadcastStatus()
 		json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "mode": common.GetProxyMode()})
 		return
 	case "tun", "tunnel":
@@ -2472,17 +2592,20 @@ func actionHandler(w http.ResponseWriter, r *http.Request) {
 			defer tunPending.Store(false)
 			msg := proxy.SetTunMode(tunTarget)
 			if msg != "" {
-				// 失败时不需要额外处理，proxy.SetTunMode 内部不会修改 TUN 状态。
+				BroadcastStatus()
 				return
 			}
 			proxyOn, tunOn, _ := common.GetNetworkState()
 			stats.SyncTrafficSession(proxyOn, tunOn)
+			BroadcastStatus()
 		})
+		BroadcastStatus()
 		json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "pending": true, "tun": tunTarget})
 		return
 	case "webrtc":
 		common.IsWebRTCPolicyOn = requestedBool(r, !common.IsWebRTCPolicyOn)
 		routing.ToggleWebRTCLeak(common.IsWebRTCPolicyOn)
+		BroadcastStatus()
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"ok":  true,
 			"msg": "防 WebRTC 泄露策略已触发！\n\n注意：此功能通过修改 Windows 系统策略(Registry)实现，已向您请求管理员权限。\n如果策略未生效，请前往「chrome://policy」重新加载策略，或重启浏览器。",

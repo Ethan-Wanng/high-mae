@@ -12,20 +12,16 @@ permissions:
   contents: write
 
 env:
-  WING_VERSION: "1.0.7.3"
+  WING_VERSION: "1.0.8"
   FLUTTER_VERSION: "3.29.2"
-  FLUTTER_BUILD_NUMBER: "10073"
+  FLUTTER_BUILD_NUMBER: "10080"
   GOPROXY: "https://proxy.golang.org,direct"
   GONOSUMDB: "github.com/sagernet/*"
 
 jobs:
   windows:
-    name: Windows installer
-    # Flutter 3.29.2 expects the VS 2022 Windows desktop toolchain.
+    name: Windows installer (Rust Tauri + Slim Core)
     runs-on: windows-2022
-    env:
-      # Flutter Windows plugin symlinks fail when Pub cache lives on another drive.
-      PUB_CACHE: ${{ github.workspace }}/.pub-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -34,11 +30,21 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
 
       - name: Build Windows installer
         shell: pwsh
@@ -50,7 +56,7 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           .\scripts\mk.ps1 build
-          .\scripts\sign-windows.ps1 .\build\bin\wing.exe .\build\bin\libcronet.dll .\build\bin\flutter_ui\wing_ui.exe
+          .\scripts\sign-windows.ps1 .\build\bin\wing.exe .\build\bin\wing-core.exe
           .\scripts\package.ps1
           $setupExe = "dist\wing-$($env:WING_VERSION)-windows-x64-setup.exe"
           $setupZip = "dist\wing-$($env:WING_VERSION)-windows-x64-setup.zip"
@@ -231,12 +237,10 @@ jobs:
             ${{ hashFiles('artifacts/*.ipa') != '' && format('- iOS: wing-{0}-ios-unsigned.ipa', env.WING_VERSION) || '- iOS: not included in this release (native iOS build in progress)' }}
 
             Notes:
-            - Fixes Android physical-device link/subscription DNS resolution failures (`lookup ... on [::1]:53: connection refused`) by building `arm64-v8a` with cgo/Bionic resolver, adding a pure-Go non-cgo DNS fallback, and configuring Android 14+ CA certificate paths.
-            - Adds Android native rule-based auto-select (protocol/keyword/region/node/subscription/site availability filters) and fixes sing-box TUN reject-rule panic crash loops, Skia OpenGL ES rendering fallback (`EnableImpeller=false`) for emulator/scroll stability, and VPN reconnect/status state sync hardening.
-            - Improves Android VPN stability, crash safety, smoothness, and memory usage: adds START_STICKY/task persistence, a backend health watchdog that re-attaches the TUN FD without dropping VPN, validated underlying network switching (Wi-Fi/Cellular), strict 64MiB Go memory limit + bounded caches/concurrency, direct in-process SOCKS5 relay, lifecycle-aware polling, and lazy virtualized routing rule lists.
-            - Reduces Edge/Windows Security false positives: adds an in-app direct updater (avoids browser Zone.Identifier/SmartScreen tags), embeds PE version/manifest/icon metadata and symbol tables in wing.exe, removes hidden PowerShell Bypass calls from the installer, and provides a .zip archive and SHA256SUMS.txt alongside the .exe setup. If downloading manually in Edge, prefer the .zip archive.
-            - Includes 1.0.7.2: Fixes domestic direct traffic (such as Douyin) lagging or routing through the proxy in TUN + Proxy mode via direct physical-adapter DoH/UDP, 30-minute TUN IP-to-domain mapping TTL floor, and expanded ByteDance/Volcano CDN direct rules.
-            - Includes 1.0.7.1: Clash Party-style URLTest latency checks, live node IP probing, IPv6 fallback to IPv4, IME-safe node search, and Hysteria2 pinSHA256 support.
+            - Rust Tauri v2 desktop refactor & slimming: replaces the Windows Flutter Desktop runtime with a ~3 MB native Rust host (`wing.exe` with native tray, single-instance guard, Windows Job Object core guardian, and system WebView2) paired with a slimmed headless Go protocol core (`wing-core.exe`, stripped & without unused Windows gVisor/embedded UI, lazy-loaded `libcronet.dll`), cutting total Windows desktop footprint by ~65% while keeping all 10+ protocols and Android/iOS builds intact.
+            - Millisecond hot-swap node switching: keeps Wintun TUN adapter alive across node switches via native Win32 IP Helper API `/32` bypass route hot-swapping (eliminating 2–5s adapter rebuilds and GC pauses), adds an 8-slot LRU warm outbound pool with automatic top-3 post-test prewarming, in-memory subscription parse cache, stale-while-revalidate DNS cache, and `/api/events` SSE live updates.
+            - Liquid Glass minimal UI: new React 19 + Tailwind CSS v4 + `bilalgursen/liquid-glass` WebGL2 workbench with zero redundant explanatory copy, mode-reactive Aurora Mesh + Film Noise backdrop, Mouse Spotlight borders, and Mechanical Number Tickers.
+            - Includes all previous Android VPN stability, TUN domestic DNS direct routing, and Clash Party-style URLTest improvements.
             ${{ hashFiles('artifacts/*.ipa') != '' && '- The iOS IPA is unsigned and must be signed with an Apple Developer certificate before device distribution.' || '' }}
           files: artifacts/*
           overwrite_files: true

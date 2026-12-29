@@ -77,6 +77,7 @@ func setTunModeLocked(enabled bool) string {
 	if !enabled {
 		stopTunWatchdogLocked()
 		stopTunLocked()
+		ClearWarmPool()
 		common.SetTunModeOn(false)
 		common.RealLocalIPBeforeTun = "" // 清除缓存，下次开启时重新获取
 		proxyOn, tunOn, _ := common.GetNetworkState()
@@ -101,6 +102,7 @@ func setTunModeLocked(enabled bool) string {
 	}
 
 	common.SetTunModeOn(true)
+	ClearWarmPool()
 	proxyOn, tunOn, _ := common.GetNetworkState()
 	_ = SaveLastNetworkMode(proxyOn, tunOn)
 	startTunWatchdogLocked()
@@ -183,13 +185,57 @@ func stopTunLocked() {
 	cleanupLegacyTunRoutesLocked()
 	routedNodeIP := tunRoutedNodeIP
 	if routedNodeIP != "" {
-		utils.RunHiddenCommand("route", "delete", routedNodeIP, "mask", "255.255.255.255")
+		_ = utils.DeleteHostRoute(routedNodeIP)
 	}
 	tunGateway = ""
 	tunRealLocalIP = ""
 	tunRoutedNodeIP = ""
 	releaseRuntimeMemory()
 	log.Println("旧 TUN 实例已关闭")
+}
+
+// hotSwapTunNodeRoute updates only the /32 host bypass route for the newly
+// selected proxy server while keeping the Wintun virtual adapter and sing-box
+// TUN instance alive, eliminating the multi-second teardown/rebuild stall on
+// every node switch.
+func hotSwapTunNodeRoute(newNodeIP string) error {
+	if !common.GetTunModeOn() {
+		return nil
+	}
+	newNodeIP = strings.TrimSpace(newNodeIP)
+
+	tunMu.Lock()
+	if tunBox == nil || tunGateway == "" {
+		tunMu.Unlock()
+		return RestartTun("", newNodeIP)
+	}
+	oldRouted := tunRoutedNodeIP
+	gateway := tunGateway
+	if newNodeIP == oldRouted {
+		tunMu.Unlock()
+		return nil
+	}
+	if _, ok := tunNodeRoutePrefix(newNodeIP); ok {
+		_ = utils.AddHostRoute(newNodeIP, gateway)
+		tunRoutedNodeIP = newNodeIP
+	} else {
+		tunRoutedNodeIP = ""
+	}
+	tunMu.Unlock()
+
+	if oldRouted != "" && oldRouted != newNodeIP {
+		// Remove previous host bypass route asynchronously so switch stays sub-millisecond.
+		prevIP := oldRouted
+		utils.SafeGo("cleanup previous tun node route", func() {
+			tunMu.Lock()
+			stillActive := tunRoutedNodeIP == prevIP
+			tunMu.Unlock()
+			if !stillActive {
+				_ = utils.DeleteHostRoute(prevIP)
+			}
+		})
+	}
+	return nil
 }
 
 func prepareNodeBypassRouteForSwitch(nodeIP string) func() {
@@ -199,18 +245,20 @@ func prepareNodeBypassRouteForSwitch(nodeIP string) func() {
 	}
 
 	tunMu.Lock()
-	defer tunMu.Unlock()
 	if !common.GetTunModeOn() || tunGateway == "" || nodeIP == tunRoutedNodeIP {
+		tunMu.Unlock()
 		return func() {}
 	}
+	gateway := tunGateway
+	tunMu.Unlock()
 
-	utils.RunHiddenCommand("route", "delete", nodeIP, "mask", "255.255.255.255")
-	utils.RunHiddenCommand("route", "add", nodeIP, "mask", "255.255.255.255", tunGateway, "metric", "1")
+	_ = utils.AddHostRoute(nodeIP, gateway)
 	return func() {
 		tunMu.Lock()
-		defer tunMu.Unlock()
-		if tunRoutedNodeIP != nodeIP {
-			utils.RunHiddenCommand("route", "delete", nodeIP, "mask", "255.255.255.255")
+		stillRouted := tunRoutedNodeIP == nodeIP
+		tunMu.Unlock()
+		if !stillRouted {
+			_ = utils.DeleteHostRoute(nodeIP)
 		}
 	}
 }
@@ -234,8 +282,7 @@ func startTunLocked(nodeIP string) error {
 
 	nodeIP = strings.TrimSpace(nodeIP)
 	if _, ok := tunNodeRoutePrefix(nodeIP); ok {
-		utils.RunHiddenCommand("route", "delete", nodeIP, "mask", "255.255.255.255")
-		utils.RunHiddenCommand("route", "add", nodeIP, "mask", "255.255.255.255", realGateway, "metric", "1")
+		_ = utils.AddHostRoute(nodeIP, realGateway)
 		tunRoutedNodeIP = nodeIP
 	}
 
@@ -428,7 +475,7 @@ func cleanupStartedTunNodeRouteLocked() {
 	if tunRoutedNodeIP == "" {
 		return
 	}
-	utils.RunHiddenCommand("route", "delete", tunRoutedNodeIP, "mask", "255.255.255.255")
+	_ = utils.DeleteHostRoute(tunRoutedNodeIP)
 	tunRoutedNodeIP = ""
 }
 

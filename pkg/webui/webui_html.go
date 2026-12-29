@@ -1,3 +1,5 @@
+//go:build !wing_headless
+
 package webui
 
 import (

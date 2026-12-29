@@ -14,6 +14,13 @@
 
 wing 是一款基于 Flutter + Go 的跨平台代理客户端。它集成 sing-box、Mieru Client、本地 HTTP 代理服务与 Web 控制面板，把节点订阅、测速、网站可用性测试、自动选点、规则分流、隧道连接、DNS 分流、WebRTC 防泄漏和命令行进程规则收进一个轻量桌面入口。界面采用扁平化布局，随网络状态切换直连、代理、TUN、代理 + TUN 四套配色；安装包、桌面窗口和搜索入口使用彩色渐变 wing 图标，首页、自动选择入口和托盘图标会按当前模式自动换成对应图标。
 
+## 1.0.8 更新
+
+- Rust 桌面重构与减重：Windows 桌面端由 Flutter Desktop 全面迁移至 Rust Tauri v2（原生托盘、单实例守护、Windows Job Object 子进程防孤儿、内嵌 WebView2），Go 核心拆分为瘦身无头版 `wing-core.exe`（`-s -w -trimpath` 裁切、去除内嵌旧 WebUI 与桌面托盘、`libcronet.dll` 改为按需懒加载），移除整套 Flutter Windows 运行时，保持 Android / iOS 构建兼容。
+- 毫秒级节点热切换：新增 LRU 预热出站池（`warm_pool`）、测速后自动预热 Top 3 低延迟节点、内存态订阅解析缓存与 Stale-While-Revalidate DNS 缓存；TUN 模式下切节点不再销毁重建 Wintun 虚拟网卡，改由 Win32 IP Helper API 毫秒级热更新 `/32` 旁路路由；新增 `/api/events` SSE 实时推送替代高频轮询。
+- Liquid Glass 极简界面：全新 React 19 + Tailwind CSS v4 + `bilalgursen/liquid-glass` WebGL2 液态玻璃工作台，严格清理冗余说明文案，融合极光流体噪点背景、鼠标聚光灯边框与机械数字翻牌器微交互。
+- 版本统一升级至 `1.0.8`。
+
 ## 1.0.7.3 更新
 
 - 修复 Android 版 VPN 稳定性与断连问题：服务声明 `stopWithTask="false"` 与 `START_STICKY` 持久意图恢复，抽离 `WingBackendManager` 统一守护 `libwing_backend.so` 并在核心失活时自动重启重绑 TUN FD 而不断开 VPN 接口；接入 `ConnectivityManager.NetworkCallback` 自动追踪已验证的底层网络切换（Wi-Fi/蜂窝）并清理过期连接池；移除 Android 启动时误关 TUN 的竞态。
@@ -161,14 +168,14 @@ go mod download
 双击根目录的 `package-wing.bat` 可以构建并生成给最终用户使用的 Windows 标准安装包：
 
 ```text
-dist/wing-1.0.7.3-windows-x64-setup.exe
+dist/wing-1.0.8-windows-x64-setup.exe
 ```
 
 命令行方式如下：
 
 ```powershell
 ./scripts/mk.ps1 build  # 构建 Flutter 控制面板与 Go 后端
-./scripts/mk.ps1 package # 构建并生成 dist/wing-1.0.7.3-windows-x64-setup.exe 标准安装包
+./scripts/mk.ps1 package # 构建并生成 dist/wing-1.0.8-windows-x64-setup.exe 标准安装包
 ./scripts/mk.ps1 installer # 同 package
 ./scripts/mk.ps1 portable # 生成旧版自解压安装包，不建议作为公开 Release 资产
 ./scripts/mk.ps1 backend # 仅构建 Go 后端
@@ -182,7 +189,7 @@ dist/wing-1.0.7.3-windows-x64-setup.exe
 
 - `wing.exe`：Go 后端、系统托盘、本地代理与本地 Web API。
 - `build/bin/flutter_ui/wing_ui.exe`：Flutter 桌面控制面板，会加载 `http://127.0.0.1:10809/`。
-- `dist/wing-1.0.7.3-windows-x64-setup.exe`：标准 Windows 安装包，用户双击后可选择安装目录。
+- `dist/wing-1.0.8-windows-x64-setup.exe`：标准 Windows 安装包，用户双击后可选择安装目录。
 - `dist/wing-installer.exe`：旧版自解压安装器，仅通过 `portable` 命令生成，公开分发时不推荐使用。
 
 ### 其他平台打包
@@ -207,19 +214,19 @@ bash scripts/package-ios.sh
 可通过环境变量覆盖版本与构建号：
 
 ```bash
-WING_VERSION=1.0.7.3 FLUTTER_BUILD_NUMBER=10073 bash scripts/package-android.sh
+WING_VERSION=1.0.8 FLUTTER_BUILD_NUMBER=10080 bash scripts/package-android.sh
 ```
 
 ### Release 资产
 
 GitHub Actions 的 `release.yml` 会为 `v*` 标签生成并上传以下资产：
 
-- `wing-1.0.7.3-windows-x64-setup.exe`
-- `wing-1.0.7.3-windows-x64-setup.zip`
-- `wing-1.0.7.3-linux-x64.run`
-- `wing-1.0.7.3-macos-x64.pkg`
-- `wing-1.0.7.3-android-universal.apk`
-- `wing-1.0.7.3-ios-unsigned.ipa`
+- `wing-1.0.8-windows-x64-setup.exe`
+- `wing-1.0.8-windows-x64-setup.zip`
+- `wing-1.0.8-linux-x64.run`
+- `wing-1.0.8-macos-x64.pkg`
+- `wing-1.0.8-android-universal.apk`
+- `wing-1.0.8-ios-unsigned.ipa`
 - `SHA256SUMS.txt`
 
 iOS 默认 Release 资产是未签名 IPA，需要 Apple Developer 证书签名后才能真机分发；本地可通过 `IOS_EXPORT_OPTIONS_PLIST=/path/to/ExportOptions.plist bash scripts/package-ios.sh` 生成签名 IPA。Windows 代理软件未签名时仍可能被部分安全软件误报；仓库提供 `scripts/sign-windows.ps1`，在配置代码签名证书后可自动签名 Windows 可执行文件和安装包。

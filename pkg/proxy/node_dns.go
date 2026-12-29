@@ -25,10 +25,12 @@ import (
 // 占位 IP，导致测速全部超时、连接失败，因此优先使用订阅声明的解析器。
 
 const (
-	nodeDoHTimeout  = 4 * time.Second
-	nodeDoHMinCache = 60 * time.Second
-	nodeDoHMaxCache = 10 * time.Minute
-	maxNodeDoHCache = 256
+	nodeDoHTimeout       = 4 * time.Second
+	nodeDoHMinCache      = 60 * time.Second
+	nodeDoHMaxCache      = 10 * time.Minute
+	nodeDoHStaleGrace    = 15 * time.Minute
+	systemDNSCacheTTL    = 5 * time.Minute
+	maxNodeDoHCache      = 256
 )
 
 type nodeDoHCacheEntry struct {
@@ -46,11 +48,132 @@ var (
 	nodeDoHCache    = make(map[string]nodeDoHCacheEntry)
 	nodeDoHInflight = make(map[string]*nodeDoHCall)
 
+	systemDNSMu       sync.Mutex
+	systemDNSCache    = make(map[string]nodeDoHCacheEntry)
+	systemDNSInflight = make(map[string]*nodeDoHCall)
+
 	nodeDoHClientsOnce sync.Once
 	nodeDoHClientsInit atomic.Bool
 	nodeDoHSecure      *http.Client
 	nodeDoHInsecure    *http.Client
 )
+
+// ResolveNodeServerFast returns a cached resolved IP immediately when available
+// (refreshing stale entries asynchronously in the background), avoiding blocking
+// DNS or IP-race latency during interactive node switches.
+func ResolveNodeServerFast(node protocol.Node) string {
+	return resolveNodeServerFastWithStrategy(node, defaultDomainStrategy())
+}
+
+func resolveNodeServerFastWithStrategy(node protocol.Node, strategy string) string {
+	cleanHost := strings.Trim(strings.TrimSpace(node.Server), "[]")
+	if cleanHost == "" {
+		return ""
+	}
+	if net.ParseIP(cleanHost) != nil {
+		return cleanHost
+	}
+
+	var ips []string
+	stale := false
+	if len(node.DNSServers) > 0 {
+		ips, stale = lookupNodeDoHFast(cleanHost, node.DNSServers, strategy)
+	}
+	if len(ips) == 0 {
+		ips, stale = lookupSystemIPsCached(cleanHost)
+	}
+	if stale {
+		nodeCopy := node
+		utils.SafeGo("refresh stale node dns "+cleanHost, func() {
+			_ = resolveNodeServerWithStrategy(nodeCopy, strategy)
+		})
+	}
+	groups := candidateIPGroups(ips, strategy)
+	total := 0
+	only := ""
+	for _, group := range groups {
+		total += len(group)
+		if len(group) > 0 && only == "" {
+			only = group[0]
+		}
+	}
+	if total <= 1 {
+		return only
+	}
+	return pickReachableNodeIP(node, groups)
+}
+
+func lookupNodeDoHFast(host string, servers []string, strategy string) ([]string, bool) {
+	key := strings.ToLower(host) + "|" + strategy + "|" + strings.Join(servers, ",")
+	now := time.Now()
+	nodeDoHMu.Lock()
+	if entry, ok := nodeDoHCache[key]; ok && len(entry.ips) > 0 {
+		if now.Before(entry.expires) {
+			ips := entry.ips
+			nodeDoHMu.Unlock()
+			return ips, false
+		}
+		if now.Before(entry.expires.Add(nodeDoHStaleGrace)) {
+			ips := entry.ips
+			nodeDoHMu.Unlock()
+			return ips, true
+		}
+	}
+	nodeDoHMu.Unlock()
+	return lookupNodeDoH(host, servers, strategy), false
+}
+
+func lookupSystemIPsCached(cleanHost string) ([]string, bool) {
+	key := strings.ToLower(cleanHost)
+	now := time.Now()
+
+	systemDNSMu.Lock()
+	if entry, ok := systemDNSCache[key]; ok && len(entry.ips) > 0 {
+		if now.Before(entry.expires) {
+			ips := entry.ips
+			systemDNSMu.Unlock()
+			return ips, false
+		}
+		if now.Before(entry.expires.Add(nodeDoHStaleGrace)) {
+			ips := entry.ips
+			systemDNSMu.Unlock()
+			return ips, true
+		}
+	}
+	if call, ok := systemDNSInflight[key]; ok {
+		systemDNSMu.Unlock()
+		<-call.done
+		return call.ips, false
+	}
+	call := &nodeDoHCall{done: make(chan struct{})}
+	systemDNSInflight[key] = call
+	systemDNSMu.Unlock()
+
+	ips := lookupSystemIPs(cleanHost)
+
+	systemDNSMu.Lock()
+	call.ips = ips
+	delete(systemDNSInflight, key)
+	if len(ips) > 0 {
+		if len(systemDNSCache) >= maxNodeDoHCache {
+			for k, e := range systemDNSCache {
+				if now.After(e.expires) {
+					delete(systemDNSCache, k)
+				}
+			}
+			if len(systemDNSCache) >= maxNodeDoHCache {
+				clear(systemDNSCache)
+			}
+		}
+		systemDNSCache[key] = nodeDoHCacheEntry{
+			ips:     ips,
+			expires: time.Now().Add(systemDNSCacheTTL),
+		}
+	}
+	systemDNSMu.Unlock()
+	close(call.done)
+	return ips, false
+}
 
 // resolveNodeServerWithStrategy 解析节点地址：优先订阅指定的 DoH，其次系统 DNS；
 // 域名对应多个地址时选出当前可连通的那个（见 pickReachableNodeIP）。解析失败返回空字符串。
@@ -67,7 +190,7 @@ func resolveNodeServerWithStrategy(node protocol.Node, strategy string) string {
 		ips = lookupNodeDoH(cleanHost, node.DNSServers, strategy)
 	}
 	if len(ips) == 0 {
-		ips = lookupSystemIPs(cleanHost)
+		ips, _ = lookupSystemIPsCached(cleanHost)
 	}
 	groups := candidateIPGroups(ips, strategy)
 	total := 0
@@ -142,6 +265,9 @@ func ResetNodeDoHState() {
 	nodeDoHMu.Lock()
 	clear(nodeDoHCache)
 	nodeDoHMu.Unlock()
+	systemDNSMu.Lock()
+	clear(systemDNSCache)
+	systemDNSMu.Unlock()
 	if nodeDoHClientsInit.Load() {
 		if nodeDoHSecure != nil {
 			nodeDoHSecure.CloseIdleConnections()

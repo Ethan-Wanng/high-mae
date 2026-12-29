@@ -37,7 +37,7 @@ echo ============================================================
 echo.
 echo Output:
 echo   %OUTPUT%\wing.exe
-echo   %OUTPUT%\flutter_ui\wing_ui.exe
+echo   %OUTPUT%\wing-core.exe
 echo.
 
 if exist "%OUTPUT%" (

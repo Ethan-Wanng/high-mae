@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$version = if ($env:WING_VERSION) { $env:WING_VERSION } else { "1.0.7.3" }
+$version = if ($env:WING_VERSION) { $env:WING_VERSION } else { "1.0.8" }
 $fileVersion = $version
 if ($version -match '^(\d+)\.(\d+)\.(\d+)\.(\d+)\.(\d+)$') {
     $fileVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$($Matches[4])$($Matches[5])"
@@ -139,8 +139,7 @@ if (-not (Test-Path $issFile)) {
 
 $requiredFiles = @(
     (Join-Path $repoRoot "build\bin\wing.exe"),
-    (Join-Path $repoRoot "build\bin\libcronet.dll"),
-    (Join-Path $repoRoot "build\bin\flutter_ui\wing_ui.exe")
+    (Join-Path $repoRoot "build\bin\wing-core.exe")
 )
 
 foreach ($file in $requiredFiles) {
@@ -148,7 +147,10 @@ foreach ($file in $requiredFiles) {
         throw "缺少打包输入文件: $file。请先运行 .\scripts\mk.ps1 build"
     }
 }
-Assert-CronetDllHash (Join-Path $repoRoot "build\bin\libcronet.dll")
+$optionalCronet = Join-Path $repoRoot "build\bin\libcronet.dll"
+if (Test-Path $optionalCronet) {
+    Assert-CronetDllHash $optionalCronet
+}
 
 $iscc = Find-InnoCompiler
 if (-not $iscc) {

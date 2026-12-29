@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bolt "github.com/sagernet/bbolt"
@@ -15,10 +16,15 @@ const DBFile = "wing.db"
 const AppDirName = "wing"
 
 var (
-	dataBucket = []byte("data")
-	globalDB   *bolt.DB
-	dbMutex    sync.Mutex
+	dataBucket  = []byte("data")
+	globalDB    *bolt.DB
+	dbMutex     sync.Mutex
+	mutationSeq atomic.Uint64
 )
+
+func MutationSeq() uint64 {
+	return mutationSeq.Load()
+}
 
 func databasePath() string {
 	if path := strings.TrimSpace(os.Getenv("WING_DB_PATH")); path != "" {
@@ -79,6 +85,7 @@ func getDB() (*bolt.DB, error) {
 		return nil, err
 	}
 	globalDB = opened
+	mutationSeq.Add(1)
 	return globalDB, nil
 }
 
@@ -88,6 +95,7 @@ func Close() error {
 	if globalDB != nil {
 		err := globalDB.Close()
 		globalDB = nil
+		mutationSeq.Add(1)
 		return err
 	}
 	return nil
@@ -131,13 +139,17 @@ func Write(key string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return database.Update(func(tx *bolt.Tx) error {
+	err = database.Update(func(tx *bolt.Tx) error {
 		bucket, err := tx.CreateBucketIfNotExists(dataBucket)
 		if err != nil {
 			return err
 		}
 		return bucket.Put(normalizeKey(key), data)
 	})
+	if err == nil {
+		mutationSeq.Add(1)
+	}
+	return err
 }
 
 func Delete(key string) error {
@@ -145,13 +157,17 @@ func Delete(key string) error {
 	if err != nil {
 		return err
 	}
-	return database.Update(func(tx *bolt.Tx) error {
+	err = database.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(dataBucket)
 		if bucket == nil {
 			return nil
 		}
 		return bucket.Delete(normalizeKey(key))
 	})
+	if err == nil {
+		mutationSeq.Add(1)
+	}
+	return err
 }
 
 func ReadOrMigrateFile(key string) ([]byte, error) {

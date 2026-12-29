@@ -267,6 +267,9 @@ func (m *MieruSocks5Adapter) Close() error {
 }
 
 func newMieruBypassDialers() (*net.Dialer, *mieruPacketDialer) {
+	if !common.GetTunModeOn() {
+		return nil, nil
+	}
 
 	realIP := common.RealLocalIPBeforeTun
 	if realIP == "" {

@@ -31,7 +31,13 @@ dist/
 installer/stub/wing-payload.zip
 build/bin/wing.exe
 wing.exe
+wing-core.exe
 libcronet.dll
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+*.tsbuildinfo
 cmd/wing/bin/tun2socks.exe
 cmd/wing/bin/wintun.dll
 test_dns.go

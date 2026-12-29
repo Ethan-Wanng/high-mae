@@ -1,4 +1,4 @@
-//go:build !android
+//go:build !android && !wing_headless
 
 package webui
 

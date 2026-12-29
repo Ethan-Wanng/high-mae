@@ -1,0 +1,270 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --glass-tint: #ffffff;
+  --surface-0: #0b0e14;
+  --surface-panel: rgba(255, 255, 255, 0.045);
+  --surface-panel-strong: rgba(255, 255, 255, 0.075);
+  --surface-border: rgba(255, 255, 255, 0.09);
+  --surface-border-strong: rgba(255, 255, 255, 0.16);
+  --ink-primary: #f4f6fb;
+  --ink-secondary: rgba(226, 232, 240, 0.68);
+  --ink-muted: rgba(226, 232, 240, 0.46);
+  --mode-accent: #94a3b8;
+  --mode-orb-1: rgba(148, 163, 184, 0.22);
+  --mode-orb-2: rgba(100, 116, 139, 0.18);
+  --mode-orb-3: rgba(71, 85, 105, 0.16);
+  --spotlight-color: rgba(255, 255, 255, 0.09);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --glass-tint: #ffffff;
+  --surface-0: #f3f5f9;
+  --surface-panel: rgba(255, 255, 255, 0.68);
+  --surface-panel-strong: rgba(255, 255, 255, 0.86);
+  --surface-border: rgba(15, 23, 42, 0.09);
+  --surface-border-strong: rgba(15, 23, 42, 0.16);
+  --ink-primary: #0f172a;
+  --ink-secondary: rgba(15, 23, 42, 0.64);
+  --ink-muted: rgba(15, 23, 42, 0.44);
+  --spotlight-color: rgba(15, 23, 42, 0.06);
+}
+
+[data-mode="direct"] {
+  --mode-accent: #94a3b8;
+  --mode-orb-1: rgba(148, 163, 184, 0.24);
+  --mode-orb-2: rgba(100, 116, 139, 0.18);
+  --mode-orb-3: rgba(148, 163, 184, 0.14);
+}
+[data-theme="light"][data-mode="direct"] {
+  --surface-0: #f4f6fa;
+  --mode-orb-1: rgba(148, 163, 184, 0.28);
+  --mode-orb-2: rgba(203, 213, 225, 0.42);
+  --mode-orb-3: rgba(148, 163, 184, 0.22);
+}
+
+[data-mode="proxy"] {
+  --mode-accent: #38bdf8;
+  --mode-orb-1: rgba(56, 189, 248, 0.34);
+  --mode-orb-2: rgba(59, 130, 246, 0.28);
+  --mode-orb-3: rgba(14, 165, 233, 0.22);
+}
+[data-theme="light"][data-mode="proxy"] {
+  --surface-0: #eaf4ff;
+  --mode-orb-1: rgba(56, 189, 248, 0.36);
+  --mode-orb-2: rgba(96, 165, 250, 0.30);
+  --mode-orb-3: rgba(125, 211, 252, 0.28);
+}
+
+[data-mode="tun"] {
+  --mode-accent: #f59e0b;
+  --mode-orb-1: rgba(245, 158, 11, 0.32);
+  --mode-orb-2: rgba(234, 179, 8, 0.26);
+  --mode-orb-3: rgba(251, 146, 60, 0.20);
+}
+[data-theme="light"][data-mode="tun"] {
+  --surface-0: #fef8e8;
+  --mode-orb-1: rgba(251, 191, 36, 0.38);
+  --mode-orb-2: rgba(253, 224, 71, 0.32);
+  --mode-orb-3: rgba(251, 146, 60, 0.24);
+}
+
+[data-mode="proxy_tun"] {
+  --mode-accent: #a78bfa;
+  --mode-orb-1: rgba(167, 139, 250, 0.34);
+  --mode-orb-2: rgba(139, 92, 246, 0.28);
+  --mode-orb-3: rgba(56, 189, 248, 0.22);
+}
+[data-theme="light"][data-mode="proxy_tun"] {
+  --surface-0: #f3edff;
+  --mode-orb-1: rgba(167, 139, 250, 0.38);
+  --mode-orb-2: rgba(192, 132, 252, 0.32);
+  --mode-orb-3: rgba(125, 211, 252, 0.24);
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--surface-0);
+  color: var(--ink-primary);
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Micro-Interaction #7: Aurora Mesh + Film Noise (also gives clear Liquid Glass rich colour gradients to refract) */
+.wing-aurora-stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.wing-aurora-orb {
+  position: absolute;
+  border-radius: 9999px;
+  will-change: transform;
+  transition: background 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wing-aurora-orb-1 {
+  width: 62vw;
+  height: 62vw;
+  max-width: 780px;
+  max-height: 780px;
+  top: -18%;
+  left: -10%;
+  background: radial-gradient(circle, var(--mode-orb-1) 0%, transparent 68%);
+  animation: wing-orb-drift-1 22s ease-in-out infinite alternate;
+}
+
+.wing-aurora-orb-2 {
+  width: 56vw;
+  height: 56vw;
+  max-width: 700px;
+  max-height: 700px;
+  bottom: -22%;
+  right: -8%;
+  background: radial-gradient(circle, var(--mode-orb-2) 0%, transparent 70%);
+  animation: wing-orb-drift-2 25s ease-in-out infinite alternate;
+}
+
+.wing-aurora-orb-3 {
+  width: 44vw;
+  height: 44vw;
+  max-width: 560px;
+  max-height: 560px;
+  top: 26%;
+  left: 34%;
+  background: radial-gradient(circle, var(--mode-orb-3) 0%, transparent 68%);
+  animation: wing-orb-drift-3 19s ease-in-out infinite alternate;
+}
+
+@keyframes wing-orb-drift-1 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(6vw, 4vh, 0) scale(1.08); }
+}
+
+@keyframes wing-orb-drift-2 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-5vw, -5vh, 0) scale(1.06); }
+}
+
+@keyframes wing-orb-drift-3 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(4vw, -4vh, 0) scale(0.95); }
+}
+
+.wing-film-noise {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* Micro-Interaction #1: Mouse Spotlight Border Glow (desktop hover-only) */
+.wing-panel {
+  position: relative;
+  background: var(--surface-panel);
+  border: 1px solid var(--surface-border);
+  border-radius: 16px;
+}
+
+.wing-spotlight-card {
+  position: relative;
+  background: var(--surface-panel);
+  border: 1px solid var(--surface-border);
+  border-radius: 14px;
+  transition: border-color 180ms ease, background-color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wing-spotlight-card::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: radial-gradient(
+      420px circle at var(--mouse-x, -400px) var(--mouse-y, -400px),
+      var(--spotlight-color),
+      transparent 44%
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 220ms ease;
+  }
+
+  .wing-spotlight-group:hover .wing-spotlight-card::before,
+  .wing-spotlight-card:hover::before {
+    opacity: 1;
+  }
+
+  .wing-spotlight-card:hover {
+    border-color: var(--surface-border-strong);
+  }
+}
+
+/* Micro-Interaction #14: Tabular numbers for Mechanical Number Ticker */
+.wing-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minimal custom scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+/* Input controls */
+.wing-input {
+  background: var(--surface-panel-strong);
+  border: 1px solid var(--surface-border);
+  color: var(--ink-primary);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 160ms ease;
+}
+.wing-input:focus {
+  border-color: var(--mode-accent);
+}
+.wing-input::placeholder {
+  color: var(--ink-muted);
+}
+
+/* Accessibility: Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .wing-aurora-orb-1,
+  .wing-aurora-orb-2,
+  .wing-aurora-orb-3 {
+    animation: none;
+  }
+  .wing-spotlight-card,
+  html, body, #root {
+    transition: none;
+  }
+}

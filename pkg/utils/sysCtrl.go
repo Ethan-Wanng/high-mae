@@ -135,10 +135,23 @@ func RunHiddenCommand(name string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// ResolveAppExecutable returns the user-facing desktop executable path.
+// When wing-core runs as a headless sidecar under the Rust desktop shell,
+// WING_APP_EXE points to the parent wing.exe so startup registration and
+// restart/elevation act on the desktop shell rather than the headless core.
+func ResolveAppExecutable() (string, error) {
+	if configured := strings.TrimSpace(os.Getenv("WING_APP_EXE")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+			return configured, nil
+		}
+	}
+	return os.Executable()
+}
+
 // RestartAsAdmin 自动提权重启
 func RestartAsAdmin() error {
 	verb := "runas"
-	exe, _ := os.Executable()
+	exe, _ := ResolveAppExecutable()
 	cwd, _ := os.Getwd()
 	args := windowsCommandLine(append(StripRestartHandoffArgs(os.Args[1:]), RestartHandoffArg()))
 
@@ -165,7 +178,7 @@ func RestartAsAdmin() error {
 }
 
 func RestartApp() error {
-	exe, err := os.Executable()
+	exe, err := ResolveAppExecutable()
 	if err != nil {
 		return err
 	}
@@ -240,7 +253,7 @@ func SetStartupEnabled(enable bool) error {
 		}
 		return nil
 	}
-	exe, err := os.Executable()
+	exe, err := ResolveAppExecutable()
 	if err != nil {
 		return err
 	}
@@ -257,7 +270,7 @@ func IsStartupEnabled() bool {
 	if err != nil {
 		return false
 	}
-	exe, err := os.Executable()
+	exe, err := ResolveAppExecutable()
 	if err != nil {
 		return false
 	}
