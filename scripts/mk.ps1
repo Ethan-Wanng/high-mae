@@ -1,5 +1,5 @@
-﻿# wing 1.0.8 构建脚本 (Rust Tauri v2 + 瘦身无头 Go 核心 + React 19 Liquid Glass)
-# 使用方法: .\scripts\mk.ps1 [build|package|installer|core|desktop|test|run|legacy-flutter]
+﻿# wing 1.0.8 构建脚本 (纯原生 Rust GPU GUI + 瘦身无头 Go 核心，零 WebView/浏览器套壳)
+# 使用方法: .\scripts\mk.ps1 [build|package|installer|core|desktop|test|run]
 
 $ErrorActionPreference = "Stop"
 
@@ -11,8 +11,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $goCache = Join-Path $repoRoot ".gocache"
 $legacyGoModCache = Join-Path $repoRoot "gomodcache2"
 $desktopDir = Join-Path $repoRoot "desktop"
-$tauriDir = Join-Path $desktopDir "src-tauri"
-$tauriReleaseExe = Join-Path $tauriDir "target\release\wing.exe"
+$desktopReleaseExe = Join-Path $desktopDir "target\release\wing.exe"
 $outBinDir = Join-Path $repoRoot "build\bin"
 $coreExe = Join-Path $outBinDir "wing-core.exe"
 $desktopExe = Join-Path $outBinDir "wing.exe"
@@ -126,41 +125,27 @@ function Build-SlimCore {
 
 function Build-RustDesktop {
     Ensure-CargoInPath
-    Write-Host "✨ 正在构建 React 19 + Liquid Glass 前端..." -ForegroundColor Cyan
+    Write-Host "🦀 正在构建纯原生 Rust GPU 桌面端 (wing.exe)..." -ForegroundColor Cyan
     Push-Location $desktopDir
     try {
-        if (-not (Test-Path (Join-Path $desktopDir "node_modules"))) {
-            npm install
-            if ($LASTEXITCODE -ne 0) { throw "npm install 失败" }
-        }
-        npm run build
-        if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
-    }
-    finally {
-        Pop-Location
-    }
-
-    Write-Host "🦀 正在构建 Rust Tauri v2 桌面壳 (wing.exe)..." -ForegroundColor Cyan
-    Push-Location $tauriDir
-    try {
         cargo build --release
-        if ($LASTEXITCODE -ne 0) { throw "Rust Tauri 构建失败" }
+        if ($LASTEXITCODE -ne 0) { throw "Rust 原生桌面端构建失败" }
     }
     finally {
         Pop-Location
     }
 
-    if (-not (Test-Path $tauriReleaseExe)) {
-        throw "未找到 Rust 构建产物: $tauriReleaseExe"
+    if (-not (Test-Path $desktopReleaseExe)) {
+        throw "未找到 Rust 构建产物: $desktopReleaseExe"
     }
 
     New-Item -ItemType Directory -Path $outBinDir -Force | Out-Null
     Stop-BuildOutputProcesses @($outBinDir, $repoRoot)
-    Copy-Item $tauriReleaseExe -Destination $desktopExe -Force
-    Copy-Item $tauriReleaseExe -Destination (Join-Path $repoRoot "wing.exe") -Force
+    Copy-Item $desktopReleaseExe -Destination $desktopExe -Force
+    Copy-Item $desktopReleaseExe -Destination (Join-Path $repoRoot "wing.exe") -Force
     Copy-Item (Join-Path $repoRoot "assets\icon.ico") -Destination (Join-Path $outBinDir "icon.ico") -Force
     $sizeMB = [math]::Round((Get-Item $desktopExe).Length / 1MB, 2)
-    Write-Host "✅ Rust 桌面端构建完成: build\bin\wing.exe ($sizeMB MB)" -ForegroundColor Green
+    Write-Host "✅ 纯原生 Rust 桌面端构建完成: build\bin\wing.exe ($sizeMB MB)" -ForegroundColor Green
 }
 
 function Invoke-InnoPackage {
@@ -178,7 +163,7 @@ switch ($args[0]) {
     "build" {
         Build-SlimCore
         Build-RustDesktop
-        Write-Host "🎉 wing 1.0.8 (Rust Tauri + 瘦身 Go 核心) 构建完成。" -ForegroundColor Green
+        Write-Host "🎉 wing 1.0.8 (纯原生 Rust GPU 桌面端 + 瘦身 Go 核心) 构建完成。" -ForegroundColor Green
     }
     "package" {
         Build-SlimCore
@@ -229,11 +214,11 @@ switch ($args[0]) {
     }
     default {
         Write-Host "用法: .\mk.ps1 [build|package|installer|core|desktop|cronet|test|run]"
-        Write-Host "  build     - 构建瘦身 Go 代理核心与 Rust Tauri Liquid Glass 桌面端"
+        Write-Host "  build     - 构建瘦身 Go 代理核心与纯原生 Rust GPU 桌面端"
         Write-Host "  package   - 构建并生成 dist\wing-1.0.8-windows-x64-setup.exe 标准安装包"
         Write-Host "  installer - 同 package"
         Write-Host "  core      - 仅构建无头 Go 核心 (wing-core.exe)"
-        Write-Host "  desktop   - 仅构建 React Liquid Glass + Rust 桌面端 (wing.exe)"
+        Write-Host "  desktop   - 仅构建纯原生 Rust 桌面端 (wing.exe)"
         Write-Host "  cronet    - 可选拷贝 Naive QUIC 所需的 libcronet.dll"
         Write-Host "  test      - 运行 Go 单元测试"
         Write-Host "  run       - 构建并启动 wing 1.0.8"

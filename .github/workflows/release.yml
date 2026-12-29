@@ -20,7 +20,7 @@ env:
 
 jobs:
   windows:
-    name: Windows installer (Rust Tauri + Slim Core)
+    name: Windows installer (Native Rust GUI + Slim Core)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -30,21 +30,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: desktop/package-lock.json
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop/src-tauri
-
-      - name: Install frontend dependencies
-        working-directory: desktop
-        run: npm ci
+          workspaces: desktop
 
       - name: Build Windows installer
         shell: pwsh
@@ -172,9 +162,9 @@ jobs:
             - Checksums: SHA256SUMS.txt
 
             Notes:
-            - Rust Tauri v2 desktop refactor & slimming: replaces the Windows Flutter Desktop runtime with a ~3 MB native Rust host (`wing.exe` with native tray, single-instance guard, Windows Job Object core guardian, and system WebView2) paired with a slimmed headless Go protocol core (`wing-core.exe`, stripped & without unused Windows gVisor/embedded UI, lazy-loaded `libcronet.dll`), cutting total Windows desktop footprint by ~65% while keeping all 10+ protocols and Android builds intact.
+            - Pure native Rust GPU desktop refactor & slimming (zero WebView / zero browser shell): replaces the Windows desktop frontend with a lightweight native Rust OpenGL GPU client (`wing.exe` built on `eframe`/`egui` with native tray, single-instance guard, Win11 DWM titlebar styling, and Windows Job Object core guardian — no Edge/WebView2/Node/HTML runtime) paired with a slimmed headless Go protocol core (`wing-core.exe`, stripped & without unused Windows gVisor/embedded UI, lazy-loaded `libcronet.dll`), cutting total Windows footprint dramatically while keeping all 10+ protocols and Android builds intact.
             - Millisecond hot-swap node switching: keeps Wintun TUN adapter alive across node switches via native Win32 IP Helper API `/32` bypass route hot-swapping (eliminating 2–5s adapter rebuilds and GC pauses), adds an 8-slot LRU warm outbound pool with automatic top-3 post-test prewarming, in-memory subscription parse cache, stale-while-revalidate DNS cache, and `/api/events` SSE live updates.
-            - Liquid Glass minimal UI: new React 19 + Tailwind CSS v4 + `bilalgursen/liquid-glass` WebGL2 workbench with zero redundant explanatory copy, mode-reactive Aurora Mesh + Film Noise backdrop, Mouse Spotlight borders, and Mechanical Number Tickers.
+            - Clean native GPU aesthetic: zero redundant explanatory copy, 4-mode reactive Aurora Mesh GPU backdrop, Mouse Spotlight borders, spring-animated frosted glass segmented controls, native vector QR sharing, and smooth tabular numeric tickers.
             - Includes all previous Android VPN stability, TUN domestic DNS direct routing, and Clash Party-style URLTest improvements.
           files: artifacts/*
           overwrite_files: true

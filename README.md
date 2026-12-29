@@ -16,9 +16,9 @@ wing 是一款基于 Flutter + Go 的跨平台代理客户端。它集成 sing-b
 
 ## 1.0.8 更新
 
-- Rust 桌面重构与减重：Windows 桌面端由 Flutter Desktop 全面迁移至 Rust Tauri v2（原生托盘、单实例守护、Windows Job Object 子进程防孤儿、内嵌 WebView2），Go 核心拆分为瘦身无头版 `wing-core.exe`（`-s -w -trimpath` 裁切、去除内嵌旧 WebUI 与桌面托盘、`libcronet.dll` 改为按需懒加载），移除整套 Flutter Windows 运行时，保持 Android / iOS 构建兼容。
+- 纯原生 Rust GPU 桌面端重构与减重：Windows 桌面端全面迁移为纯原生 Rust OpenGL 客户端（`eframe`/`egui` GPU 渲染、原生托盘、单实例守护、Win11 DWM 深浅标题栏、Windows Job Object 子进程防孤儿，彻底告别 WebView/Edge/浏览器套壳与 Flutter Windows 运行时），Go 核心拆分为瘦身无头版 `wing-core.exe`（`-s -w -trimpath` 裁切、去除内嵌旧 WebUI 与 Windows 无用 gVisor、`libcronet.dll` 按需懒加载），保持所有 10+ 代理协议与 Android 构建兼容。
 - 毫秒级节点热切换：新增 LRU 预热出站池（`warm_pool`）、测速后自动预热 Top 3 低延迟节点、内存态订阅解析缓存与 Stale-While-Revalidate DNS 缓存；TUN 模式下切节点不再销毁重建 Wintun 虚拟网卡，改由 Win32 IP Helper API 毫秒级热更新 `/32` 旁路路由；新增 `/api/events` SSE 实时推送替代高频轮询。
-- Liquid Glass 极简界面：全新 React 19 + Tailwind CSS v4 + `bilalgursen/liquid-glass` WebGL2 液态玻璃工作台，严格清理冗余说明文案，融合极光流体噪点背景、鼠标聚光灯边框与机械数字翻牌器微交互。
+- 极简原生液态玻璃质感：严格剔除冗余说明文案，原生 GPU 绘制四模式联动极光流体背景、鼠标聚光灯边框、液态玻璃滑块胶囊、原生矢量二维码分享与平滑数字翻牌器。
 - 版本统一升级至 `1.0.8`。
 
 ## 1.0.7.3 更新
